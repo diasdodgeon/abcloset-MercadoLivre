@@ -699,7 +699,9 @@
             );
             renderRouteOnMap();
         }
-
+        const raw = await exifr.parse(blob, { gps: true, translateKeys: false, translateValues: false });
+        console.log('EXIF bruto:', raw);
+        console.log('GPS normalizado:', await exifr.gps(blob));
         /**
          * Renderiza os marcadores e a linha tracejada da rota no Leaflet
          */
