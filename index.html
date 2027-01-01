@@ -77,7 +77,7 @@
 
   const DB_NAME = 'MapeamentoDB';
   const STORE_NAME = 'fotos';
-  const CACHE_VERSION = 'maparota-v2';
+  const MAX_ACCURACY = 15; // metros
   const video = document.getElementById('video');
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
@@ -212,11 +212,10 @@
 
   function degToDmsRational(value) {
     const absolute = Math.abs(value);
-    const degrees = Math.floor(absolute);
-    const minutesFloat = (absolute - degrees) * 60;
-    const minutes = Math.floor(minutesFloat);
-    const seconds100 = Math.round((minutesFloat - minutes) * 60 * 100);
-    return [[degrees, 1], [minutes, 1], [seconds100, 100]];
+    const total = Math.round(absolute * 360000); // centésimos de segundo
+    const degrees = Math.floor(total / 360000);
+    const minutes = Math.floor((total % 360000) / 6000);
+    return [[degrees, 1], [minutes, 1], [total % 6000, 100]];
   }
 
   function getExifDate(timestamp) {
@@ -293,14 +292,14 @@
     el('sideSelect').disabled = true;
     el('distInput').disabled = true;
     setStatus('GRAVANDO ROTA', '#e53935');
-    message('Rota iniciada. Aguardando uma posição GPS com precisão de até 25 metros.');
+    message('Rota iniciada. Aguardando uma posição GPS com precisão de até 15 metros.');
 
     watchId = navigator.geolocation.watchPosition(pos => {
       if (!isRecording) return;
       const { latitude, longitude, accuracy } = pos.coords;
       el('gpsCoords').textContent = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
       el('gpsAcc').textContent = Math.round(accuracy);
-      if (accuracy > 25) {
+      if (accuracy > MAX_ACCURACY) {
         message(`Aguardando GPS mais preciso (atual: ${Math.round(accuracy)} m).`);
         return;
       }
@@ -312,7 +311,8 @@
       }
       const distance = getDistanceMeters(lastLat, lastLon, latitude, longitude);
       el('distMoved').textContent = Math.round(distance);
-      if (distance >= targetDistance) {
+      // Ignora deslocamentos menores que a margem de erro do GPS
+      if (distance >= Math.max(targetDistance, accuracy)) {
         lastLat = latitude;
         lastLon = longitude;
         el('distMoved').textContent = '0';
@@ -398,6 +398,13 @@
     }
   }
 
+  // O navegador libera o bloqueio de tela quando o app sai do primeiro plano
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isRecording) requestWakeLock();
+  });
+  // Pede ao navegador para não apagar as fotos quando faltar espaço
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
   el('btnStart').addEventListener('click', startRoute);
   el('btnStop').addEventListener('click', stopRoute);
   el('btnExport').addEventListener('click', exportZip);
@@ -431,4 +438,5 @@
 </script>
 </body>
 </html>
+
 
