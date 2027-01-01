@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Mapeador de Rota EXIF</title>
+  <meta name="theme-color" content="#121212">
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #121212; color: #fff; display: flex; flex-direction: column; min-height: 100vh; }
+    header { padding: 12px 16px; background: #1f1f1f; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; }
+    header h1 { margin: 0; font-size: 1.1rem; }
+    .badge { background: #2e7d32; padding: 4px 8px; border-radius: 4px; font-size: .8rem; font-weight: bold; }
+    .preview-container { position: relative; flex: 1; min-height: 42vh; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    video { width: 100%; height: 100%; min-height: 42vh; object-fit: cover; }
+    .hud { position: absolute; top: 10px; left: 10px; right: 10px; background: rgba(0,0,0,.78); padding: 10px; border-radius: 8px; font-size: .85rem; line-height: 1.5; }
+    .hud span { font-weight: bold; color: #4fc3f7; overflow-wrap: anywhere; }
+    .controls { padding: 15px; background: #1f1f1f; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; gap: 10px; }
+    select, input, button { padding: 12px; border-radius: 8px; border: none; font-size: 1rem; font-weight: bold; }
+    select, input { background: #2c2c2c; color: #fff; flex: 1; min-width: 0; }
+    button { cursor: pointer; transition: .2s; color: #fff; }
+    .btn-start { background: #1e88e5; flex: 2; }
+    .btn-stop { background: #e53935; flex: 2; display: none; }
+    .btn-export { background: #43a047; flex: 1; }
+    .btn-clear { background: #555; font-size: .85rem; padding: 10px; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    .notice { padding: 9px 14px; background: #292929; color: #ddd; font-size: .82rem; line-height: 1.4; }
+    .error { color: #ff8a80 !important; }
+    @media (min-width: 700px) { .preview-container { min-height: 55vh; } video { min-height: 55vh; } .controls { padding-left: max(15px, calc((100vw - 700px)/2)); padding-right: max(15px, calc((100vw - 700px)/2)); } }
+  </style>
+  <!-- Bibliotecas reais: PiexifJS (EXIF) e JSZip (exportação). -->
+  <script defer src="https://cdn.jsdelivr.net/npm/piexifjs@1.0.4/piexif.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Mapeador EXIF</h1>
+    <div class="badge" id="statusBadge">INICIALIZANDO</div>
+  </header>
+
+  <div class="preview-container">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="hud">
+      <div>Câmera: <span id="cameraStatus">Inicializando...</span></div>
+      <div>Fotos salvas: <span id="photoCount">0</span> | Capturas com falha: <span id="failCount">0</span></div>
+      <div>GPS: <span id="gpsCoords">Aguardando sinal...</span></div>
+      <div>Precisão: <span id="gpsAcc">--</span> m | Distância: <span id="distMoved">0</span> m</div>
+      <div>Bibliotecas: <span id="libStatus">Verificando...</span></div>
+    </div>
+  </div>
+
+  <div class="notice" id="message" role="status">Permita o acesso à câmera e à localização. Use HTTPS ou localhost.</div>
+
+  <div class="controls">
+    <div class="row">
+      <select id="sideSelect" aria-label="Lado da via">
+        <option value="ESQ">LADO: ESQUERDA (ESQ)</option>
+        <option value="DIR">LADO: DIREITA (DIR)</option>
+      </select>
+      <input type="number" id="distInput" value="12" min="3" max="100" step="1" title="Distância em metros" aria-label="Distância em metros">
+    </div>
+    <div class="row">
+      <button id="btnStart" class="btn-start" disabled>INICIAR ROTA</button>
+      <button id="btnStop" class="btn-stop">PARAR ROTA</button>
+      <button id="btnExport" class="btn-export">BAIXAR .ZIP</button>
+    </div>
+    <button id="btnClear" class="btn-clear">Limpar Memória Interna</button>
+  </div>
+
+  <canvas id="canvas" hidden></canvas>
+
+<script>
+(() => {
+  'use strict';
+
+  const DB_NAME = 'MapeamentoDB';
+  const STORE_NAME = 'fotos';
+  const CACHE_VERSION = 'maparota-v2';
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const el = id => document.getElementById(id);
+
+  let db = null;
+  let dbReady = null;
+  let cameraReady = false;
+  let isRecording = false;
+  let watchId = null;
+  let wakeLock = null;
+  let lastLat = null;
+  let lastLon = null;
+  let captureQueue = Promise.resolve();
+  let failCount = 0;
+
+  function message(text, isError = false) {
+    el('message').textContent = text;
+    el('message').classList.toggle('error', isError);
+  }
+
+  function setStatus(text, color) {
+    el('statusBadge').textContent = text;
+    if (color) el('statusBadge').style.background = color;
+  }
+
+  function librariesReady() {
+    return typeof window.piexif !== 'undefined' && typeof window.JSZip !== 'undefined';
+  }
+
+  function updateLibraryStatus() {
+    const ready = librariesReady();
+    el('libStatus').textContent = ready ? 'OK' : 'Não carregadas';
+    el('libStatus').classList.toggle('error', !ready);
+    updateStartAvailability();
+  }
+
+  function updateStartAvailability() {
+    el('btnStart').disabled = !(cameraReady && db && librariesReady()) || isRecording;
+  }
+
+  function openDatabase() {
+    dbReady = new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB não é suportado neste navegador.'));
+      const request = indexedDB.open(DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(STORE_NAME)) {
+          database.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      request.onsuccess = () => {
+        db = request.result;
+        db.onversionchange = () => db.close();
+        updatePhotoCount().then(resolve).catch(reject);
+        updateStartAvailability();
+      };
+      request.onerror = () => reject(request.error || new Error('Falha ao abrir o banco de dados.'));
+      request.onblocked = () => message('O banco está bloqueado por outra aba. Feche outras abas deste aplicativo.', true);
+    });
+    return dbReady;
+  }
+
+  function updatePhotoCount() {
+    return new Promise((resolve, reject) => {
+      if (!db) return reject(new Error('Banco de dados ainda não está pronto.'));
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).count();
+      req.onsuccess = () => {
+        el('photoCount').textContent = req.result;
+        resolve(req.result);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function savePhotoToDB(filename, blob) {
+    return new Promise((resolve, reject) => {
+      if (!db) return reject(new Error('Banco de dados indisponível.'));
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).add({ filename, blob, savedAt: Date.now() });
+      tx.oncomplete = async () => {
+        try {
+          await updatePhotoCount();
+          resolve();
+        } catch (err) { reject(err); }
+      };
+      tx.onerror = () => reject(tx.error || new Error('Erro ao gravar fotografia.'));
+      tx.onabort = () => reject(tx.error || new Error('Gravação cancelada.'));
+    });
+  }
+
+  async function initCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Este navegador não oferece acesso à câmera. Abra em HTTPS e use um navegador atualizado.');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = stream;
+    await new Promise((resolve, reject) => {
+      if (video.readyState >= 2 && video.videoWidth) return resolve();
+      const timer = setTimeout(() => reject(new Error('A câmera não disponibilizou imagem a tempo.')), 12000);
+      video.addEventListener('loadedmetadata', () => {
+        video.play().then(() => { clearTimeout(timer); resolve(); }).catch(err => { clearTimeout(timer); reject(err); });
+      }, { once: true });
+      video.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Falha ao iniciar o vídeo da câmera.')); }, { once: true });
+    });
+    await video.play();
+    cameraReady = video.videoWidth > 0;
+    if (!cameraReady) throw new Error('Câmera iniciada, mas sem quadro de vídeo disponível.');
+    el('cameraStatus').textContent = 'Pronta';
+    updateStartAvailability();
+  }
+
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    } catch (err) {
+      console.warn('Wake Lock indisponível:', err);
+    }
+  }
+
+  function getDistanceMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const p1 = lat1 * Math.PI / 180, p2 = lat2 * Math.PI / 180;
+    const dp = (lat2 - lat1) * Math.PI / 180, dl = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function degToDmsRational(value) {
+    const absolute = Math.abs(value);
+    const degrees = Math.floor(absolute);
+    const minutesFloat = (absolute - degrees) * 60;
+    const minutes = Math.floor(minutesFloat);
+    const seconds100 = Math.round((minutesFloat - minutes) * 60 * 100);
+    return [[degrees, 1], [minutes, 1], [seconds100, 100]];
+  }
+
+  function getExifDate(timestamp) {
+    const d = new Date(timestamp);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}:${pad(d.getMonth()+1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function dataURLtoBlob(dataUrl) {
+    const parts = dataUrl.split(',');
+    const mime = parts[0].match(/:(.*?);/)[1];
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function captureAndTag(lat, lon, timestamp) {
+    if (!cameraReady || video.readyState < 2 || !video.videoWidth || !video.paused && !video.srcObject) {
+      throw new Error('A câmera ainda não está fornecendo um quadro válido.');
+    }
+    if (!librariesReady()) throw new Error('Biblioteca EXIF não carregada. Verifique a conexão e recarregue o aplicativo.');
+
+    const side = el('sideSelect').value;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const rawDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+
+    const zeroth = {};
+    const exif = {};
+    const gps = {};
+    zeroth[piexif.ImageIFD.ImageDescription] = `LADO:${side}`;
+    exif[piexif.ExifIFD.DateTimeOriginal] = getExifDate(timestamp);
+    gps[piexif.GPSIFD.GPSLatitudeRef] = lat < 0 ? 'S' : 'N';
+    gps[piexif.GPSIFD.GPSLatitude] = degToDmsRational(lat);
+    gps[piexif.GPSIFD.GPSLongitudeRef] = lon < 0 ? 'W' : 'E';
+    gps[piexif.GPSIFD.GPSLongitude] = degToDmsRational(lon);
+
+    const exifBytes = piexif.dump({ '0th': zeroth, 'Exif': exif, 'GPS': gps });
+    const taggedDataUrl = piexif.insert(exifBytes, rawDataUrl);
+    const blob = dataURLtoBlob(taggedDataUrl);
+    const filename = `${side}_${new Date(timestamp).toISOString().replace(/[:.]/g, '-')}.jpg`;
+    await savePhotoToDB(filename, blob);
+    message(`Fotografia ${filename} capturada e salva com sucesso.`);
+  }
+
+  function queueCapture(lat, lon, timestamp) {
+    captureQueue = captureQueue.then(() => captureAndTag(lat, lon, timestamp)).catch(err => {
+      failCount++;
+      el('failCount').textContent = failCount;
+      console.error('Falha na captura:', err);
+      message(`Falha na captura: ${err.message}`, true);
+    });
+  }
+
+  async function startRoute() {
+    if (!cameraReady || !db || !librariesReady()) {
+      message('Aguarde câmera, banco de dados e bibliotecas ficarem prontos.', true);
+      return;
+    }
+    if (!navigator.geolocation) {
+      message('GPS não suportado neste navegador.', true);
+      return;
+    }
+    const targetDistance = Math.max(3, Math.min(100, Number(el('distInput').value) || 12));
+    el('distInput').value = targetDistance;
+    isRecording = true;
+    lastLat = lastLon = null;
+    await requestWakeLock();
+
+    el('btnStart').style.display = 'none';
+    el('btnStop').style.display = 'block';
+    el('sideSelect').disabled = true;
+    el('distInput').disabled = true;
+    setStatus('GRAVANDO ROTA', '#e53935');
+    message('Rota iniciada. Aguardando uma posição GPS com precisão de até 25 metros.');
+
+    watchId = navigator.geolocation.watchPosition(pos => {
+      if (!isRecording) return;
+      const { latitude, longitude, accuracy } = pos.coords;
+      el('gpsCoords').textContent = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+      el('gpsAcc').textContent = Math.round(accuracy);
+      if (accuracy > 25) {
+        message(`Aguardando GPS mais preciso (atual: ${Math.round(accuracy)} m).`);
+        return;
+      }
+      if (lastLat === null) {
+        lastLat = latitude;
+        lastLon = longitude;
+        queueCapture(latitude, longitude, pos.timestamp || Date.now());
+        return;
+      }
+      const distance = getDistanceMeters(lastLat, lastLon, latitude, longitude);
+      el('distMoved').textContent = Math.round(distance);
+      if (distance >= targetDistance) {
+        lastLat = latitude;
+        lastLon = longitude;
+        el('distMoved').textContent = '0';
+        queueCapture(latitude, longitude, pos.timestamp || Date.now());
+      }
+    }, err => {
+      el('gpsCoords').textContent = `Erro GPS: ${err.message}`;
+      message(`Erro de GPS: ${err.message}`, true);
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+  }
+
+  async function stopRoute() {
+    isRecording = false;
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    if (wakeLock) {
+      try { await wakeLock.release(); } catch (_) {}
+      wakeLock = null;
+    }
+    await captureQueue;
+    el('btnStart').style.display = 'block';
+    el('btnStop').style.display = 'none';
+    el('sideSelect').disabled = false;
+    el('distInput').disabled = false;
+    setStatus('PAUSADO', '#fb8c00');
+    updateStartAvailability();
+    message('Rota pausada. As fotografias salvas permanecem no armazenamento do navegador.');
+  }
+
+  async function exportZip() {
+    if (!db) return message('Banco de dados ainda não está pronto.', true);
+    if (typeof window.JSZip === 'undefined') return message('Biblioteca ZIP não carregada. Verifique a conexão e recarregue.', true);
+    const btn = el('btnExport');
+    btn.disabled = true;
+    btn.textContent = 'COMPACTANDO...';
+    try {
+      await captureQueue;
+      const items = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (!items.length) {
+        message('Nenhuma foto salva para exportar. Confira câmera, GPS e mensagens de falha.', true);
+        return;
+      }
+      const zip = new JSZip();
+      items.forEach(item => zip.file(item.filename, item.blob));
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ROTA_${new Date().toISOString().replace(/[:.]/g, '-')}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      message(`Exportação concluída: ${items.length} fotografia(s) incluída(s) no ZIP.`);
+    } catch (err) {
+      console.error('Erro na exportação:', err);
+      message(`Erro ao exportar ZIP: ${err.message}`, true);
+    } finally {
+      btn.textContent = 'BAIXAR .ZIP';
+      btn.disabled = false;
+    }
+  }
+
+  async function clearDatabase() {
+    if (!db) return message('Banco de dados ainda não está pronto.', true);
+    if (!confirm('Tem certeza que deseja apagar todas as fotos da memória do navegador? Faça isso apenas após baixar o ZIP.')) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).clear();
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+      await updatePhotoCount();
+      message('Memória interna limpa.');
+    } catch (err) {
+      message(`Não foi possível limpar: ${err.message}`, true);
+    }
+  }
+
+  el('btnStart').addEventListener('click', startRoute);
+  el('btnStop').addEventListener('click', stopRoute);
+  el('btnExport').addEventListener('click', exportZip);
+  el('btnClear').addEventListener('click', clearDatabase);
+
+  window.addEventListener('load', () => {
+    updateLibraryStatus();
+    // Scripts externos usam defer; aguarda um pouco e reavalia o estado.
+    const libTimer = setInterval(() => {
+      updateLibraryStatus();
+      if (librariesReady()) clearInterval(libTimer);
+    }, 300);
+    setTimeout(() => clearInterval(libTimer), 15000);
+  });
+
+  openDatabase().catch(err => {
+    console.error(err);
+    message(`Erro no banco de dados: ${err.message}`, true);
+  });
+
+  initCamera().catch(err => {
+    console.error(err);
+    el('cameraStatus').textContent = 'Erro';
+    message(`Não foi possível iniciar a câmera: ${err.message}`, true);
+  });
+
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Service Worker não registrado:', err));
+  }
+})();
+</script>
+</body>
+</html>
