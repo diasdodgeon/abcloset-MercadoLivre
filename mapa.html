@@ -510,7 +510,61 @@
             const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
             return R * c;
         }
-
+        async function readGpsFromBlob(blob) {
+          // 1. Tenta o caminho padrão do exifr (já aplica sinal negativo para S e W)
+          const gps = await exifr.gps(blob);
+        
+          if (gps && Number.isFinite(gps.latitude) && Number.isFinite(gps.longitude)) {
+            return {
+              lat: gps.latitude,
+              lon: gps.longitude,
+              source: 'exifr.gps'
+            };
+          }
+        
+          // 2. Fallback explícito lendo tags + Refs caso o arquivo tenha estrutura atípica
+          const tags = await exifr.parse(blob, [
+            'GPSLatitude',
+            'GPSLatitudeRef',
+            'GPSLongitude',
+            'GPSLongitudeRef'
+          ]);
+        
+          if (!tags) return null;
+        
+          const lat = applyRef(tags.GPSLatitude, tags.GPSLatitudeRef, ['S'], ['N']);
+          const lon = applyRef(tags.GPSLongitude, tags.GPSLongitudeRef, ['W'], ['E']);
+        
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        
+          return { lat, lon, source: 'fallback-ref' };
+        }
+        
+        function dmsToDecimal(dms) {
+          if (typeof dms === 'number') return dms;
+          if (!Array.isArray(dms) || dms.length < 3) return NaN;
+          const [deg, min, sec] = dms;
+          return deg + min / 60 + sec / 3600;
+        }
+        
+        function applyRef(rawValue, rawRef, negativeRefs, positiveRefs) {
+          if (rawValue == null) return NaN;
+        
+          const magnitude = Array.isArray(rawValue) ? dmsToDecimal(rawValue) : Number(rawValue);
+          if (!Number.isFinite(magnitude)) return NaN;
+        
+          const ref = String(rawRef || '').trim().toUpperCase();
+        
+          if (negativeRefs.includes(ref)) {
+            return -Math.abs(magnitude);
+          }
+          if (positiveRefs.includes(ref)) {
+            return Math.abs(magnitude);
+          }
+        
+          // Sem Ref explícito: preserva o sinal já existente (nunca zera nem força positivo)
+          return magnitude;
+        }
         /**
          * Normaliza textos vindos do EXIF (UserComment pode ser Uint8Array/array)
          */
