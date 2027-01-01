@@ -235,26 +235,11 @@
   }
 
   async function captureAndTag(lat, lon, timestamp) {
-    if (!cameraReady || video.readyState < 2 || !video.videoWidth || !video.srcObject || video.paused) {
+    if (!cameraReady || video.readyState < 2 || !video.videoWidth || !video.paused && !video.srcObject) {
       throw new Error('A câmera ainda não está fornecendo um quadro válido.');
     }
     if (!librariesReady()) throw new Error('Biblioteca EXIF não carregada. Verifique a conexão e recarregue o aplicativo.');
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-      throw new Error(`Coordenadas GPS inválidas: ${lat}, ${lon}`);
-    }
-
-    const latRef = lat < 0 ? 'S' : 'N';
-    const lonRef = lon < 0 ? 'W' : 'E';
-
-    const zeroth = {};
-    const exif = {};
-    const gps = {};
-    zeroth[piexif.ImageIFD.ImageDescription] = `LADO:${side}`;
-    exif[piexif.ExifIFD.DateTimeOriginal] = getExifDate(timestamp);
-    gps[piexif.GPSIFD.GPSLatitudeRef] = latRef;
-    gps[piexif.GPSIFD.GPSLatitude] = degToDmsRational(lat);
-    gps[piexif.GPSIFD.GPSLongitudeRef] = lonRef;
-    gps[piexif.GPSIFD.GPSLongitude] = degToDmsRational(lon);
+    
     const side = el('sideSelect').value;
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
