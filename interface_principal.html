@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoRoute EXIF — Visualizador e Pesquisa de Rota</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+          crossorigin="" />
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow: hidden;
+        }
+
+        /* Scrollbar personalizada para a barra lateral */
+        .custom-scroll::-webkit-scrollbar {
+            width: 6px;
+        }
+        .custom-scroll::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 9999px;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+
+        /* Ajustes no Popup do Leaflet */
+        .leaflet-popup-content-wrapper {
+            border-radius: 0.75rem;
+            padding: 0;
+            overflow: hidden;
+            box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.2);
+        }
+        .leaflet-popup-content {
+            margin: 0;
+            width: 240px !important;
+        }
+        .leaflet-container {
+            font-family: 'Inter', sans-serif;
+            z-index: 1;
+        }
+
+        /* Cursor de mira quando o modo "Clique no Mapa" estiver ativo */
+        .map-picking-mode {
+            cursor: crosshair !important;
+        }
+
+        /* Estilo para marcadores customizados */
+        .route-marker {
+            transition: transform 0.15s ease, opacity 0.2s ease;
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 h-screen w-screen flex flex-col">
+
+    <!-- Cabeçalho Superior -->
+    <header class="bg-slate-900 text-white h-14 px-4 flex items-center justify-between shadow-md z-30 shrink-0">
+        <div class="flex items-center gap-3">
+            <!-- Botão para recolher/expandir sidebar -->
+            <button id="toggleSidebarBtn" title="Recolher/Expandir Painel"
+                    class="p-2 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+                </svg>
+            </button>
+
+            <div class="flex items-center gap-2.5">
+                <div class="bg-blue-600 p-1.5 rounded-lg">
+                    <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                              d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                              d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-sm sm:text-base font-bold leading-tight tracking-tight">GeoRoute EXIF</h1>
+                    <p class="text-[11px] text-slate-400 leading-none hidden sm:block">Visualizador e Pesquisa de Fotografias Georreferenciadas</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Legenda rápida no topo -->
+        <div class="hidden md:flex items-center gap-4 text-xs text-slate-300">
+            <span class="flex items-center gap-1.5">
+                <span class="w-3 h-3 rounded-full bg-blue-500 border-2 border-white inline-block"></span> ESQ
+            </span>
+            <span class="flex items-center gap-1.5">
+                <span class="w-3 h-3 rounded-full bg-orange-500 border-2 border-white inline-block"></span> DIR
+            </span>
+            <span class="flex items-center gap-1.5">
+                <span class="w-3 h-3 rounded-full bg-slate-500 border-2 border-white inline-block"></span> N/I
+            </span>
+        </div>
+    </header>
+
+    <!-- Corpo Principal: Sidebar + Mapa -->
+    <div class="flex flex-1 overflow-hidden relative">
+
+        <!-- Barra Lateral (Painel de Controle GIS) -->
+        <aside id="sidebar"
+               class="w-full sm:w-96 bg-white border-r border-slate-200 flex flex-col z-20 transition-all duration-300 absolute sm:relative inset-y-0 left-0 shadow-xl sm:shadow-none">
+
+            <div class="flex-1 overflow-y-auto custom-scroll p-4 space-y-5">
+
+                <!-- 1. Importação de Arquivos -->
+                <section class="space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">1. Importar Dados</h2>
+                        <button id="clearAllBtn" class="text-[11px] text-red-600 hover:text-red-700 font-medium hidden">
+                            Limpar tudo
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <!-- Input ZIP -->
+                        <label class="cursor-pointer flex flex-col items-center justify-center p-3 rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/50 transition-all text-center group">
+                            <svg class="w-6 h-6 text-slate-400 group-hover:text-blue-600 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                      d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/>
+                            </svg>
+                            <span class="text-xs font-semibold text-slate-700 group-hover:text-blue-700">Arquivo .ZIP</span>
+                            <input type="file" id="zipInput" accept=".zip" class="hidden" />
+                        </label>
+
+                        <!-- Input Pasta -->
+                        <label class="cursor-pointer flex flex-col items-center justify-center p-3 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/50 transition-all text-center group">
+                            <svg class="w-6 h-6 text-slate-400 group-hover:text-emerald-600 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                      d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
+                            </svg>
+                            <span class="text-xs font-semibold text-slate-700 group-hover:text-emerald-700">Selecionar Pasta</span>
+                            <input type="file" id="folderInput" webkitdirectory multiple class="hidden" />
+                        </label>
+                    </div>
+
+                    <!-- Botão de Exemplo -->
+                    <button id="loadDemoBtn"
+                            class="w-full py-2 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors border border-slate-200">
+                        <svg class="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/>
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                        </svg>
+                        Carregar dados de exemplo (Teste rápido)
+                    </button>
+
+                    <!-- Status de Carregamento -->
+                    <div id="statusBox" class="hidden rounded-lg p-3 text-xs border bg-slate-50 border-slate-200">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span id="statusText" class="font-medium text-slate-700">Pronto</span>
+                            <span id="statusPercent" class="text-slate-500 font-mono">0%</span>
+                        </div>
+                        <div class="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                            <div id="statusBar" class="bg-blue-600 h-1.5 rounded-full transition-all duration-150" style="width: 0%"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 2. Estatísticas da Rota -->
+                <section class="space-y-2.5">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">2. Resumo da Rota</h2>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                            <p class="text-[11px] text-slate-500">Total de Fotos</p>
+                            <p id="statTotal" class="text-lg font-bold text-slate-800">0</p>
+                        </div>
+                        <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                            <p class="text-[11px] text-slate-500">Com GPS Válido</p>
+                            <p id="statGps" class="text-lg font-bold text-emerald-600">0</p>
+                        </div>
+                        <div class="bg-blue-50 border border-blue-200 rounded-xl p-2.5">
+                            <p class="text-[11px] text-blue-700 font-medium">Lado ESQ</p>
+                            <p id="statEsq" class="text-lg font-bold text-blue-800">0</p>
+                        </div>
+                        <div class="bg-orange-50 border border-orange-200 rounded-xl p-2.5">
+                            <p class="text-[11px] text-orange-700 font-medium">Lado DIR</p>
+                            <p id="statDir" class="text-lg font-bold text-orange-800">0</p>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 3. Pesquisa Espacial (Lat / Lon / Raio) -->
+                <section class="space-y-3 pt-1 border-t border-slate-200">
+                    <div class="flex items-center justify-between pt-2">
+                        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">3. Pesquisa por Raio</h2>
+                        <button id="pickMapBtn"
+                                class="text-[11px] font-semibold px-2 py-1 rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors flex items-center gap-1">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                      d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122"/>
+                            </svg>
+                            Usar clique no mapa
+                        </button>
+                    </div>
+
+                    <div id="pickHint" class="hidden text-[11px] bg-amber-50 text-amber-800 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                        Clique em qualquer ponto do mapa para preencher a Latitude e Longitude.
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label for="searchLat" class="block text-[11px] font-medium text-slate-600 mb-1">Latitude</label>
+                            <input type="number" id="searchLat" step="any" placeholder="-2.7955"
+                                   class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+                        </div>
+                        <div>
+                            <label for="searchLon" class="block text-[11px] font-medium text-slate-600 mb-1">Longitude</label>
+                            <input type="number" id="searchLon" step="any" placeholder="-40.5142"
+                                   class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="searchRadius" class="block text-[11px] font-medium text-slate-600 mb-1">Raio de busca (metros)</label>
+                        <input type="number" id="searchRadius" value="50" min="1" step="1"
+                               class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+                    </div>
+
+                    <div class="flex gap-2">
+                        <button id="searchBtn"
+                                class="flex-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold py-2 px-3 rounded-lg shadow-sm transition-colors">
+                            Pesquisar na região
+                        </button>
+                        <button id="clearFilterBtn"
+                                class="bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg transition-colors">
+                            Limpar filtro
+                        </button>
+                    </div>
+                </section>
+
+                <!-- 4. Resultados da Pesquisa -->
+                <section id="resultsSection" class="space-y-2.5 pt-1 border-t border-slate-200 hidden">
+                    <div class="flex items-center justify-between pt-2">
+                        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">Fotos Encontradas</h2>
+                        <span id="resultsCount" class="text-[11px] font-bold bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">0</span>
+                    </div>
+                    <div id="resultsList" class="space-y-2">
+                        <!-- Itens preenchidos via JavaScript -->
+                    </div>
+                </section>
+
+            </div>
+
+            <!-- Rodapé da Sidebar -->
+            <div class="p-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 text-center">
+                Processamento 100% local (client-side). Nenhuma imagem é enviada para servidores.
+            </div>
+        </aside>
+
+        <!-- Área Principal: Mapa Interativo -->
+        <main class="flex-1 relative bg-slate-200">
+            <div id="map" class="w-full h-full"></div>
+
+            <!-- Alerta Toast não-intrusivo -->
+            <div id="toast"
+                 class="fixed bottom-5 right-5 z-50 hidden bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-xl border border-slate-700 max-w-sm">
+            </div>
+        </main>
+    </div>
+
+    <!-- Modal Lightbox para Ampliação da Imagem e Metadados Completos -->
+    <div id="lightboxModal"
+         class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col md:flex-row shadow-2xl">
+            <!-- Imagem -->
+            <div class="bg-slate-900 flex-1 flex items-center justify-center relative min-h-[260px] max-h-[60vh] md:max-h-[92vh]">
+                <img id="modalImg" src="" alt="Fotografia ampliada" class="max-w-full max-h-full object-contain">
+            </div>
+
+            <!-- Metadados -->
+            <div class="w-full md:w-80 p-5 flex flex-col justify-between bg-white overflow-y-auto custom-scroll">
+                <div class="space-y-4">
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <span id="modalSideBadge" class="inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded-full mb-1.5">N/I</span>
+                            <h3 id="modalTitle" class="text-sm font-bold text-slate-900 break-all">arquivo.jpg</h3>
+                        </div>
+                        <button id="closeModalBtn"
+                                class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <dl class="space-y-2.5 text-xs border-t border-slate-100 pt-3">
+                        <div>
+                            <dt class="text-slate-400 font-medium">Coordenadas (Lat, Lon)</dt>
+                            <dd id="modalCoords" class="font-mono text-slate-800 font-semibold mt-0.5">-</dd>
+                        </div>
+                        <div>
+                            <dt class="text-slate-400 font-medium">Data e Hora da Captura</dt>
+                            <dd id="modalDate" class="text-slate-800 mt-0.5">-</dd>
+                        </div>
+                        <div>
+                            <dt class="text-slate-400 font-medium">ImageDescription</dt>
+                            <dd id="modalDesc" class="text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100 break-words mt-0.5">-</dd>
+                        </div>
+                        <div>
+                            <dt class="text-slate-400 font-medium">UserComment</dt>
+                            <dd id="modalComment" class="text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100 break-words mt-0.5">-</dd>
+                        </div>
+                    </dl>
+                </div>
+
+                <div class="pt-4 mt-4 border-t border-slate-100">
+                    <button id="closeModalBtnBottom"
+                            class="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors">
+                        Fechar Visualização
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bibliotecas via CDN -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+            integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+            crossorigin=""></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+
+    <script>
+        /**
+         * =====================================================================
+         * GeoRoute EXIF — Lógica Principal (100% Client-Side)
+         * =====================================================================
+         */
+
+        // Estado global da aplicação
+        const state = {
+            photos: [],            // Lista de objetos com metadados e URLs
+            objectUrls: [],        // Rastreamento para revogar memória (URL.revokeObjectURL)
+            isPickingMode: false,  // Modo "Usar clique no mapa"
+            markersLayer: null,    // Grupo de marcadores das fotos
+            routeLine: null,       // Linha tracejada da rota
+            searchLayer: null,     // Círculo e marcador de centro da busca
+            markerById: new Map()  // Mapa rápido id -> Leaflet Marker
+        };
+
+        // Referências de DOM
+        const el = {
+            sidebar: document.getElementById('sidebar'),
+            toggleSidebarBtn: document.getElementById('toggleSidebarBtn'),
+            zipInput: document.getElementById('zipInput'),
+            folderInput: document.getElementById('folderInput'),
+            loadDemoBtn: document.getElementById('loadDemoBtn'),
+            clearAllBtn: document.getElementById('clearAllBtn'),
+            statusBox: document.getElementById('statusBox'),
+            statusText: document.getElementById('statusText'),
+            statusPercent: document.getElementById('statusPercent'),
+            statusBar: document.getElementById('statusBar'),
+            statTotal: document.getElementById('statTotal'),
+            statGps: document.getElementById('statGps'),
+            statEsq: document.getElementById('statEsq'),
+            statDir: document.getElementById('statDir'),
+            pickMapBtn: document.getElementById('pickMapBtn'),
+            pickHint: document.getElementById('pickHint'),
+            searchLat: document.getElementById('searchLat'),
+            searchLon: document.getElementById('searchLon'),
+            searchRadius: document.getElementById('searchRadius'),
+            searchBtn: document.getElementById('searchBtn'),
+            clearFilterBtn: document.getElementById('clearFilterBtn'),
+            resultsSection: document.getElementById('resultsSection'),
+            resultsCount: document.getElementById('resultsCount'),
+            resultsList: document.getElementById('resultsList'),
+            toast: document.getElementById('toast'),
+            lightboxModal: document.getElementById('lightboxModal'),
+            modalImg: document.getElementById('modalImg'),
+            modalSideBadge: document.getElementById('modalSideBadge'),
+            modalTitle: document.getElementById('modalTitle'),
+            modalCoords: document.getElementById('modalCoords'),
+            modalDate: document.getElementById('modalDate'),
+            modalDesc: document.getElementById('modalDesc'),
+            modalComment: document.getElementById('modalComment'),
+            closeModalBtn: document.getElementById('closeModalBtn'),
+            closeModalBtnBottom: document.getElementById('closeModalBtnBottom')
+        };
+
+        // Inicialização do Mapa Leaflet (OpenStreetMap)
+        const map = L.map('map', { zoomControl: true }).setView([-2.7955, -40.5142], 14);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 20,
+            attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(map);
+
+        state.markersLayer = L.layerGroup().addTo(map);
+        state.searchLayer = L.layerGroup().addTo(map);
+
+        // Evento de clique no mapa (para seleção de coordenadas)
+        map.on('click', (e) => {
+            if (!state.isPickingMode) return;
+            const { lat, lng } = e.latlng;
+            el.searchLat.value = lat.toFixed(6);
+            el.searchLon.value = lng.toFixed(6);
+            togglePickingMode(false);
+            showToast(`Coordenadas preenchidas: ${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+        });
+
+        /**
+         * Exibe uma notificação rápida (sem usar alert())
+         */
+        let toastTimer = null;
+        function showToast(message, isError = false) {
+            clearTimeout(toastTimer);
+            el.toast.textContent = message;
+            el.toast.className = `fixed bottom-5 right-5 z-50 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-xl border max-w-sm ${
+                isError ? 'bg-red-700 border-red-500' : 'bg-slate-900 border-slate-700'
+            }`;
+            el.toast.classList.remove('hidden');
+            toastTimer = setTimeout(() => {
+                el.toast.classList.add('hidden');
+            }, 3500);
+        }
+
+        /**
+         * Atualiza a barra de status de carregamento
+         */
+        function updateStatus(text, percent) {
+            el.statusBox.classList.remove('hidden');
+            el.statusText.textContent = text;
+            const pct = Math.min(100, Math.max(0, Math.round(percent)));
+            el.statusPercent.textContent = `${pct}%`;
+            el.statusBar.style.width = `${pct}%`;
+        }
+
+        /**
+         * Ativa/Desativa o modo de captura de clique no mapa
+         */
+        function togglePickingMode(forceState) {
+            state.isPickingMode = typeof forceState === 'boolean' ? forceState : !state.isPickingMode;
+            const mapContainer = map.getContainer();
+            if (state.isPickingMode) {
+                mapContainer.classList.add('map-picking-mode');
+                el.pickHint.classList.remove('hidden');
+                el.pickMapBtn.classList.replace('bg-blue-50', 'bg-blue-600');
+                el.pickMapBtn.classList.replace('text-blue-700', 'text-white');
+            } else {
+                mapContainer.classList.remove('map-picking-mode');
+                el.pickHint.classList.add('hidden');
+                el.pickMapBtn.classList.replace('bg-blue-600', 'bg-blue-50');
+                el.pickMapBtn.classList.replace('text-white', 'text-blue-700');
+            }
+        }
+
+        /**
+         * Limpa memória (ObjectURLs) e reseta o mapa e estado
+         */
+        function clearAllData() {
+            state.objectUrls.forEach(url => {
+                try { URL.revokeObjectURL(url); } catch (_) {}
+            });
+            state.objectUrls = [];
+            state.photos = [];
+            state.markerById.clear();
+
+            state.markersLayer.clearLayers();
+            state.searchLayer.clearLayers();
+            if (state.routeLine) {
+                map.removeLayer(state.routeLine);
+                state.routeLine = null;
+            }
+
+            el.resultsSection.classList.add('hidden');
+            el.resultsList.innerHTML = '';
+            el.clearAllBtn.classList.add('hidden');
+            el.statusBox.classList.add('hidden');
+            updateStats(0, 0, 0, 0);
+        }
+
+        /**
+         * Atualiza os cards de estatísticas na barra lateral
+         */
+        function updateStats(total, withGps, esq, dir) {
+            el.statTotal.textContent = total;
+            el.statGps.textContent = withGps;
+            el.statEsq.textContent = esq;
+            el.statDir.textContent = dir;
+        }
+
+        /**
+         * Fórmula de Haversine para distância em metros entre duas coordenadas
+         */
+        function haversineDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371000; // Raio da Terra em metros
+            const toRad = (deg) => deg * (Math.PI / 180);
+            const dLat = toRad(lat2 - lat1);
+            const dLon = toRad(lon2 - lon1);
+            const a =
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+                Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c;
+        }
+
+        /**
+         * Normaliza textos vindos do EXIF (UserComment pode ser Uint8Array/array)
+         */
+        function normalizeExifText(value) {
+            if (!value) return '';
+            if (typeof value === 'string') return value.trim();
+            if (value instanceof Uint8Array || Array.isArray(value)) {
+                try {
+                    return new TextDecoder('utf-8').decode(new Uint8Array(value)).replace(/\0/g, '').trim();
+                } catch (_) {
+                    return '';
+                }
+            }
+            return String(value).trim();
+        }
+
+        /**
+         * Detecta o lado da rota (ESQ ou DIR) nos metadados ou nome do arquivo
+         */
+        function detectSide(filename, description, comment) {
+            const combined = `${description} ${comment} ${filename}`.toUpperCase();
+            if (combined.includes('ESQ')) return 'ESQ';
+            if (combined.includes('DIR')) return 'DIR';
+            return 'N/I';
+        }
+
+        /**
+         * Formata data EXIF ou Date para padrão PT-BR
+         */
+        function formatDateTime(dateVal) {
+            if (!dateVal) return 'Não informada';
+            if (dateVal instanceof Date && !isNaN(dateVal)) {
+                return dateVal.toLocaleString('pt-BR');
+            }
+            if (typeof dateVal === 'string') {
+                // Converte formato EXIF "YYYY:MM:DD HH:MM:SS"
+                const normalized = dateVal.replace(/^(\d{4}):(\d{2}):(\d{2})/, '$1-$2-$3');
+                const parsed = new Date(normalized);
+                if (!isNaN(parsed)) return parsed.toLocaleString('pt-BR');
+                return dateVal;
+            }
+            return String(dateVal);
+        }
+
+        /**
+         * Verifica se o nome do arquivo corresponde a uma imagem suportada
+         */
+        function isImageFile(name) {
+            return /\.(jpe?g|png|webp)$/i.test(name) && !name.startsWith('__MACOSX');
+        }
+
+        /**
+         * Retorna cores e classes CSS conforme o lado da rota
+         */
+        function getSideStyle(side) {
+            if (side === 'ESQ') {
+                return { color: '#2563eb', badgeClass: 'bg-blue-100 text-blue-800', label: 'ESQ' };
+            }
+            if (side === 'DIR') {
+                return { color: '#ea580c', badgeClass: 'bg-orange-100 text-orange-800', label: 'DIR' };
+            }
+            return { color: '#64748b', badgeClass: 'bg-slate-200 text-slate-700', label: 'N/I' };
+        }
+
+        /**
+         * Processa uma lista de { name, blob } extraindo metadados EXIF
+         */
+        async function processImageItems(items) {
+            clearAllData();
+            if (!items.length) {
+                showToast('Nenhuma imagem JPEG encontrada.', true);
+                return;
+            }
+
+            el.clearAllBtn.classList.remove('hidden');
+            let validCount = 0;
+            let ignoredCount = 0;
+
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                updateStatus(`Lendo ${i + 1} de ${items.length}: ${item.name}`, ((i + 1) / items.length) * 100);
+
+                try {
+                    const exif = await exifr.parse(item.blob, {
+                        gps: true,
+                        pick: ['DateTimeOriginal', 'CreateDate', 'ImageDescription', 'UserComment', 'GPSLatitude', 'GPSLatitudeRef', 'GPSLongitude', 'GPSLongitudeRef']
+                    });
+
+                    if (exif && typeof exif.latitude === 'number' && typeof exif.longitude === 'number') {
+                        const url = URL.createObjectURL(item.blob);
+                        state.objectUrls.push(url);
+
+                        const desc = normalizeExifText(exif.ImageDescription);
+                        const comment = normalizeExifText(exif.UserComment);
+                        const rawDate = exif.DateTimeOriginal || exif.CreateDate || null;
+                        const timestamp = rawDate instanceof Date ? rawDate.getTime() : 0;
+                        const side = detectSide(item.name, desc, comment);
+
+                        state.photos.push({
+                            id: `photo_${i}_${Date.now()}`,
+                            name: item.name,
+                            lat: exif.latitude,
+                            lon: exif.longitude,
+                            dateStr: formatDateTime(rawDate),
+                            timestamp,
+                            description: desc || '—',
+                            comment: comment || '—',
+                            side,
+                            url
+                        });
+                        validCount++;
+                    } else {
+                        ignoredCount++;
+                    }
+                } catch (err) {
+                    console.warn(`Erro ao ler EXIF de ${item.name}:`, err);
+                    ignoredCount++;
+                }
+            }
+
+            // Ordena cronologicamente (fallback por nome do arquivo)
+            state.photos.sort((a, b) => {
+                if (a.timestamp && b.timestamp && a.timestamp !== b.timestamp) {
+                    return a.timestamp - b.timestamp;
+                }
+                return a.name.localeCompare(b.name, undefined, { numeric: true });
+            });
+
+            updateStatus(
+                `Concluído: ${items.length} foto(s) | ${validCount} com GPS | ${ignoredCount} ignorada(s)`,
+                100
+            );
+            renderRouteOnMap();
+        }
+
+        /**
+         * Renderiza os marcadores e a linha tracejada da rota no Leaflet
+         */
+        function renderRouteOnMap() {
+            state.markersLayer.clearLayers();
+            state.markerById.clear();
+            if (state.routeLine) {
+                map.removeLayer(state.routeLine);
+                state.routeLine = null;
+            }
+
+            let esq = 0;
+            let dir = 0;
+            const latLngs = [];
+
+            state.photos.forEach((photo) => {
+                if (photo.side === 'ESQ') esq++;
+                if (photo.side === 'DIR') dir++;
+
+                const style = getSideStyle(photo.side);
+                latLngs.push([photo.lat, photo.lon]);
+
+                const marker = L.circleMarker([photo.lat, photo.lon], {
+                    radius: 8,
+                    fillColor: style.color,
+                    color: '#ffffff',
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 0.9
+                });
+
+                const popupHtml = `
+                    <div class="bg-white">
+                        <div class="relative h-32 bg-slate-900 overflow-hidden">
+                            <img src="${photo.url}" alt="${photo.name}" class="w-full h-full object-cover" />
+                            <span class="absolute top-2 left-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full shadow ${style.badgeClass}">
+                                ${style.label}
+                            </span>
+                        </div>
+                        <div class="p-3 space-y-1.5">
+                            <p class="text-xs font-bold text-slate-800 truncate" title="${photo.name}">${photo.name}</p>
+                            <p class="text-[11px] font-mono text-slate-500">${photo.lat.toFixed(6)}, ${photo.lon.toFixed(6)}</p>
+                            <p class="text-[11px] text-slate-500">${photo.dateStr}</p>
+                            <button onclick="openModalById('${photo.id}')"
+                                    class="mt-2 w-full py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-lg transition-colors">
+                                Ampliar foto / Metadados
+                            </button>
+                        </div>
+                    </div>
+                `;
+
+                marker.bindPopup(popupHtml);
+                marker.addTo(state.markersLayer);
+                state.markerById.set(photo.id, marker);
+            });
+
+            if (latLngs.length > 1) {
+                state.routeLine = L.polyline(latLngs, {
+                    color: '#334155',
+                    weight: 2.5,
+                    dashArray: '6, 8',
+                    opacity: 0.75
+                }).addTo(map);
+                state.routeLine.bringToBack();
+            }
+
+            if (latLngs.length > 0) {
+                map.fitBounds(L.latLngBounds(latLngs), { padding: [40, 40], maxZoom: 18 });
+            }
+
+            updateStats(state.photos.length, state.photos.length, esq, dir);
+        }
+
+        /**
+         * Executa a pesquisa por Latitude, Longitude e Raio (Haversine)
+         */
+        function runRadiusSearch() {
+            const lat = parseFloat(el.searchLat.value);
+            const lon = parseFloat(el.searchLon.value);
+            const radius = parseFloat(el.searchRadius.value);
+
+            if (isNaN(lat) || isNaN(lon) || isNaN(radius) || radius <= 0) {
+                showToast('Informe valores válidos para Latitude, Longitude e Raio.', true);
+                return;
+            }
+            if (state.photos.length === 0) {
+                showToast('Carregue uma rota (ZIP, pasta ou exemplo) antes de pesquisar.', true);
+                return;
+            }
+
+            state.searchLayer.clearLayers();
+
+            // Desenha círculo da área pesquisada
+            const circle = L.circle([lat, lon], {
+                radius,
+                color: '#2563eb',
+                weight: 2,
+                fillColor: '#3b82f6',
+                fillOpacity: 0.16
+            }).addTo(state.searchLayer);
+
+            // Marcador de centro (alvo)
+            const targetIcon = L.divIcon({
+                className: 'custom-target-icon',
+                html: `<div style="width:16px;height:16px;background:#ef4444;border:3px solid #fff;border-radius:9999px;box-shadow:0 0 0 4px rgba(239,68,68,0.35);"></div>`,
+                iconSize: [16, 16],
+                iconAnchor: [8, 8]
+            });
+            L.marker([lat, lon], { icon: targetIcon })
+                .bindTooltip('Centro da busca', { direction: 'top' })
+                .addTo(state.searchLayer);
+
+            // Filtra e ordena por distância
+            const results = [];
+            state.photos.forEach((photo) => {
+                const dist = haversineDistance(lat, lon, photo.lat, photo.lon);
+                const marker = state.markerById.get(photo.id);
+                if (dist <= radius) {
+                    results.push({ photo, dist });
+                    if (marker) {
+                        marker.setStyle({ radius: 10, fillOpacity: 1, opacity: 1, weight: 3 });
+                        marker.bringToFront();
+                    }
+                } else {
+                    if (marker) {
+                        marker.setStyle({ radius: 6, fillOpacity: 0.2, opacity: 0.25, weight: 1 });
+                    }
+                }
+            });
+
+            results.sort((a, b) => a.dist - b.dist);
+
+            // Renderiza lista na sidebar
+            el.resultsSection.classList.remove('hidden');
+            el.resultsCount.textContent = results.length;
+            el.resultsList.innerHTML = '';
+
+            if (results.length === 0) {
+                el.resultsList.innerHTML = `
+                    <p class="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3 text-center">
+                        Nenhuma fotografia encontrada dentro de ${radius} m.
+                    </p>`;
+            } else {
+                results.forEach(({ photo, dist }) => {
+                    const style = getSideStyle(photo.side);
+                    const card = document.createElement('button');
+                    card.type = 'button';
+                    card.className = 'w-full flex items-center gap-3 p-2 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-all text-left bg-white';
+                    card.innerHTML = `
+                        <img src="${photo.url}" alt="${photo.name}" class="w-12 h-12 rounded-lg object-cover bg-slate-200 shrink-0" />
+                        <div class="flex-1 min-w-0">
+                            <p class="text-xs font-semibold text-slate-800 truncate">${photo.name}</p>
+                            <div class="flex items-center gap-2 mt-1">
+                                <span class="text-[11px] font-mono font-bold text-blue-700">${dist.toFixed(1)} m</span>
+                                <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-full ${style.badgeClass}">${style.label}</span>
+                            </div>
+                        </div>
+                    `;
+                    card.addEventListener('click', () => {
+                        const marker = state.markerById.get(photo.id);
+                        if (marker) {
+                            map.setView([photo.lat, photo.lon], Math.max(map.getZoom(), 18));
+                            marker.openPopup();
+                        }
+                    });
+                    el.resultsList.appendChild(card);
+                });
+            }
+
+            map.fitBounds(circle.getBounds(), { padding: [30, 30] });
+            showToast(`${results.length} foto(s) encontrada(s) em um raio de ${radius} m.`);
+        }
+
+        /**
+         * Remove o filtro de raio e restaura destaque de todos os marcadores
+         */
+        function clearRadiusFilter() {
+            state.searchLayer.clearLayers();
+            el.resultsSection.classList.add('hidden');
+            el.resultsList.innerHTML = '';
+
+            state.photos.forEach((photo) => {
+                const marker = state.markerById.get(photo.id);
+                if (marker) {
+                    marker.setStyle({ radius: 8, fillOpacity: 0.9, opacity: 1, weight: 2 });
+                }
+            });
+        }
+
+        /**
+         * Abre o modal (lightbox) com os metadados completos da foto
+         */
+        window.openModalById = function(id) {
+            const photo = state.photos.find(p => p.id === id);
+            if (!photo) return;
+            const style = getSideStyle(photo.side);
+
+            el.modalImg.src = photo.url;
+            el.modalTitle.textContent = photo.name;
+            el.modalSideBadge.textContent = style.label;
+            el.modalSideBadge.className = `inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded-full mb-1.5 ${style.badgeClass}`;
+            el.modalCoords.textContent = `${photo.lat.toFixed(6)}, ${photo.lon.toFixed(6)}`;
+            el.modalDate.textContent = photo.dateStr;
+            el.modalDesc.textContent = photo.description;
+            el.modalComment.textContent = photo.comment;
+
+            el.lightboxModal.classList.remove('hidden');
+            el.lightboxModal.classList.add('flex');
+        };
+
+        function closeModal() {
+            el.lightboxModal.classList.add('hidden');
+            el.lightboxModal.classList.remove('flex');
+            el.modalImg.src = '';
+        }
+
+        /**
+         * Gera uma imagem SVG em DataURL para os dados de exemplo
+         */
+        function generateDemoSvgDataUrl(label, side, index) {
+            const bg = side === 'ESQ' ? '#1d4ed8' : side === 'DIR' ? '#c2410c' : '#475569';
+            const svg = `
+                <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+                    <rect width="640" height="400" fill="${bg}" />
+                    <rect x="24" y="24" width="592" height="352" rx="18" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="3" />
+                    <text x="50%" y="44%" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-size="38" font-weight="bold">
+                        FOTO #${String(index + 1).padStart(2, '0')} — ${side}
+                    </text>
+                    <text x="50%" y="56%" text-anchor="middle" fill="rgba(255,255,255,0.85)" font-family="monospace" font-size="20">
+                        ${label}
+                    </text>
+                </svg>`;
+            return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        }
+
+        /**
+         * Carrega uma rota fictícia (com imagens SVG) para teste imediato
+         */
+        function loadDemoData() {
+            clearAllData();
+            const baseLat = -2.7962;
+            const baseLon = -40.5150;
+
+            const demoPoints = [
+                { dLat: 0.00000, dLon: 0.00000, side: 'ESQ' },
+                { dLat: 0.00011, dLon: 0.00014, side: 'ESQ' },
+                { dLat: 0.00022, dLon: 0.00028, side: 'DIR' },
+                { dLat: 0.00033, dLon: 0.00041, side: 'ESQ' },
+                { dLat: 0.00045, dLon: 0.00053, side: 'DIR' },
+                { dLat: 0.00056, dLon: 0.00066, side: 'DIR' },
+                { dLat: 0.00067, dLon: 0.00080, side: 'ESQ' },
+                { dLat: 0.00078, dLon: 0.00095, side: 'N/I' }
+            ];
+
+            const now = Date.now();
+            demoPoints.forEach((pt, idx) => {
+                const lat = baseLat + pt.dLat;
+                const lon = baseLon + pt.dLon;
+                const dateObj = new Date(now - (demoPoints.length - idx) * 15000);
+                const filename = `ROTA_DEMO_${String(idx + 1).padStart(3, '0')}_${pt.side}.jpg`;
+                state.photos.push({
+                    id: `demo_${idx}`,
+                    name: filename,
+                    lat,
+                    lon,
+                    dateStr: dateObj.toLocaleString('pt-BR'),
+                    timestamp: dateObj.getTime(),
+                    description: `LADO=${pt.side};DIST_ALVO=12m;ROTA=DEMO`,
+                    comment: `Ponto de exemplo gerado automaticamente`,
+                    side: pt.side,
+                    url: generateDemoSvgDataUrl(`${lat.toFixed(6)}, ${lon.toFixed(6)}`, pt.side, idx)
+                });
+            });
+
+            el.searchLat.value = (baseLat + 0.00033).toFixed(6);
+            el.searchLon.value = (baseLon + 0.00041).toFixed(6);
+            el.searchRadius.value = 50;
+            el.clearAllBtn.classList.remove('hidden');
+
+            updateStatus(`Dados de exemplo carregados (${state.photos.length} fotos fictícias)`, 100);
+            renderRouteOnMap();
+            showToast('Rota de exemplo carregada! Clique em "Pesquisar na região" para testar o raio.');
+        }
+
+        // === Event Listeners ===
+
+        el.toggleSidebarBtn.addEventListener('click', () => {
+            el.sidebar.classList.toggle('-translate-x-full');
+            el.sidebar.classList.toggle('sm:hidden');
+            setTimeout(() => map.invalidateSize(), 310);
+        });
+
+        el.zipInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            try {
+                updateStatus('Abrindo arquivo ZIP...', 10);
+                const zip = await JSZip.loadAsync(file);
+                const entries = [];
+                zip.forEach((relativePath, zipEntry) => {
+                    if (!zipEntry.dir && isImageFile(relativePath)) {
+                        entries.push(zipEntry);
+                    }
+                });
+
+                const items = [];
+                for (let i = 0; i < entries.length; i++) {
+                    const entry = entries[i];
+                    const blob = await entry.async('blob');
+                    const name = entry.name.split('/').pop();
+                    items.push({ name, blob });
+                }
+                await processImageItems(items);
+            } catch (err) {
+                console.error(err);
+                showToast('Erro ao ler o arquivo ZIP.', true);
+            } finally {
+                e.target.value = '';
+            }
+        });
+
+        el.folderInput.addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files || []).filter(f => isImageFile(f.name));
+            const items = files.map(f => ({ name: f.name, blob: f }));
+            await processImageItems(items);
+            e.target.value = '';
+        });
+
+        el.loadDemoBtn.addEventListener('click', loadDemoData);
+        el.clearAllBtn.addEventListener('click', () => {
+            clearAllData();
+            showToast('Dados e memória limpos com sucesso.');
+        });
+        el.pickMapBtn.addEventListener('click', () => togglePickingMode());
+        el.searchBtn.addEventListener('click', runRadiusSearch);
+        el.clearFilterBtn.addEventListener('click', clearRadiusFilter);
+
+        el.closeModalBtn.addEventListener('click', closeModal);
+        el.closeModalBtnBottom.addEventListener('click', closeModal);
+        el.lightboxModal.addEventListener('click', (e) => {
+            if (e.target === el.lightboxModal) closeModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeModal();
+        });
+    </script>
+</body>
+</html>
