@@ -10,10 +10,9 @@
   "description": "Captura fotográfica georreferenciada de rotas com metadados EXIF.",
   "icons": [
     {
-      "src": "./map.png",
+      "src": "https://flaticon.com",
       "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
+      "type": "image/png"
     }
   ]
 }
