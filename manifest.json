@@ -8,5 +8,11 @@
   "background_color": "#121212",
   "theme_color": "#1e88e5",
   "description": "Captura fotográfica georreferenciada de rotas com metadados EXIF.",
-  "icons": []
+  "icons": [
+    {
+      "src": "./map.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
 }
