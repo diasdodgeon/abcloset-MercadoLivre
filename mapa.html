@@ -608,7 +608,7 @@
                         const rawDate = exif.DateTimeOriginal || exif.CreateDate || null;
                         const timestamp = rawDate instanceof Date ? rawDate.getTime() : 0;
                         const side = detectSide(item.name, desc, comment);
-
+                        console.log(item.name, exif)
                         state.photos.push({
                             id: `photo_${i}_${Date.now()}`,
                             name: item.name,
@@ -620,6 +620,7 @@
                             comment: comment || '—',
                             side,
                             url
+                            console.log(item.name, exif)
                         });
                         validCount++;
                     } else {
@@ -643,7 +644,7 @@
                 `Concluído: ${items.length} foto(s) | ${validCount} com GPS | ${ignoredCount} ignorada(s)`,
                 100
             );
-            console.log(item.name, exif)
+            
             renderRouteOnMap();
         }
 
